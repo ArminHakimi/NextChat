@@ -1,7 +1,20 @@
 import { createServer } from "node:http";
 import next from "next";
 import { Server } from "socket.io";
-import { hasValidSession, isAuthRequired } from "./src/lib/auth";
+import {
+  getAuthConfig,
+  getSessionUserId,
+} from "./src/lib/auth";
+import {
+  addGroupMember,
+  ChatGroup,
+  createGroup,
+  getGroupForUser,
+  getUserById,
+  getUserGroups,
+  leaveGroup,
+  updateUserUsername,
+} from "./src/lib/database";
 
 type RoomId = string;
 
@@ -15,12 +28,14 @@ interface ChatMessage {
 interface ChatRoom {
   id: RoomId;
   name: string;
+  ownerId: number;
   history: ChatMessage[];
 }
 
 interface RoomSummary {
   id: RoomId;
   name: string;
+  isOwner: boolean;
 }
 
 interface ChatPayload {
@@ -39,8 +54,10 @@ interface CallParticipant extends MediaState {
 }
 
 interface ClientToServerEvents {
+  "chat:add-member": (payload: { roomId: string; username: string }) => void;
   "chat:join": (user: string) => void;
   "chat:create-room": (roomName: string) => void;
+  "chat:leave-group": (groupId: string) => void;
   "chat:switch-room": (roomId: string) => void;
   "chat:message": (payload: ChatPayload) => void;
   "call:join": (media: MediaState) => void;
@@ -50,11 +67,14 @@ interface ClientToServerEvents {
 }
 
 interface ServerToClientEvents {
+  "chat:identity": (username: string) => void;
   "chat:history": (history: ChatMessage[]) => void;
   "chat:message": (message: ChatMessage) => void;
   "chat:rooms": (rooms: RoomSummary[]) => void;
-  "chat:room": (room: RoomSummary) => void;
+  "chat:group-left": (groupId: string) => void;
+  "chat:room": (room: RoomSummary | null) => void;
   "chat:error": (message: string) => void;
+  "chat:notice": (message: string) => void;
   "call:participants": (participants: CallParticipant[]) => void;
   "call:peer-joined": (participant: CallParticipant) => void;
   "call:peer-left": (id: string) => void;
@@ -71,6 +91,7 @@ interface ServerToClientEvents {
 
 interface SocketData {
   user?: string;
+  userId?: number;
   roomId?: RoomId;
   callRoomId?: RoomId;
 }
@@ -95,8 +116,6 @@ const hostname = "localhost";
 const port = Number.parseInt(process.env.PORT ?? "3000", 10);
 const MAX_HISTORY_PER_ROOM = 30;
 const MAX_CALL_PARTICIPANTS = 6;
-const DEFAULT_ROOM_ID: RoomId = "lobby";
-
 const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
 
@@ -110,68 +129,39 @@ const createSystemMessage = (
   timestamp: new Date().toISOString(),
 });
 
-const toRoomId = (name: string): RoomId =>
-  name
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32) || DEFAULT_ROOM_ID;
-
 const rooms = new Map<RoomId, ChatRoom>();
 const calls = new Map<RoomId, Map<string, CallParticipant>>();
 
-rooms.set(DEFAULT_ROOM_ID, {
-  id: DEFAULT_ROOM_ID,
-  name: "Lobby",
-  history: [
-    {
-      id: "welcome-message",
-      user: "System",
-      text: "Welcome to NextChat. Messages update live over WebSocket.",
-      timestamp: new Date().toISOString(),
-    },
-  ],
-});
+const chatChannel = (roomId: RoomId): string => `chat:${roomId}`;
+const userChannel = (userId: number): string => `user:${userId}`;
 
-const listRooms = (): RoomSummary[] =>
-  Array.from(rooms.values()).map(({ id, name }) => ({
-    id,
-    name,
-  }));
-
-const ensureRoom = (
-  roomName: string,
-): { room: ChatRoom; created: boolean } | null => {
-  const trimmedName = typeof roomName === "string" ? roomName.trim() : "";
-
-  if (!trimmedName) {
-    return null;
-  }
-
-  const nextRoomName = trimmedName.slice(0, 40);
-  const nextRoomId = toRoomId(nextRoomName);
-  const existingRoom = rooms.get(nextRoomId);
-
+const ensureRoom = (group: ChatGroup): ChatRoom => {
+  const existingRoom = rooms.get(group.id);
   if (existingRoom) {
-    return { room: existingRoom, created: false };
+    return existingRoom;
   }
 
   const room: ChatRoom = {
-    id: nextRoomId,
-    name: nextRoomName,
+    id: group.id,
+    name: group.name,
+    ownerId: group.ownerId,
     history: [
-      createSystemMessage(
-        `Room ${nextRoomName} is ready.`,
-        `${nextRoomId}-ready`,
-      ),
+      createSystemMessage(`Room ${group.name} is ready.`, `${group.id}-ready`),
     ],
   };
-
-  rooms.set(nextRoomId, room);
-
-  return { room, created: true };
+  rooms.set(group.id, room);
+  return room;
 };
+
+const listRooms = (userId: number): RoomSummary[] =>
+  getUserGroups(userId).map((group) => {
+    ensureRoom(group);
+    return {
+      id: group.id,
+      name: group.name,
+      isOwner: group.isOwner,
+    };
+  });
 
 const addRoomMessage = (room: ChatRoom, message: ChatMessage): void => {
   room.history.push(message);
@@ -181,10 +171,15 @@ const addRoomMessage = (room: ChatRoom, message: ChatMessage): void => {
   }
 };
 
-const syncSocketRoomState = (socket: ChatSocket, room: ChatRoom): void => {
+const syncSocketRoomState = (
+  socket: ChatSocket,
+  room: ChatRoom,
+  isOwner: boolean,
+): void => {
   socket.emit("chat:room", {
     id: room.id,
     name: room.name,
+    isOwner,
   });
   socket.emit("chat:history", room.history);
   socket.emit("call:state", {
@@ -216,7 +211,10 @@ const leaveCall = (io: ChatServer, socket: ChatSocket): void => {
   }
 
   io.to(callChannel(roomId)).emit("call:peer-left", socket.id);
-  io.to(roomId).emit("call:state", { roomId, count: participants.size });
+  io.to(chatChannel(roomId)).emit("call:state", {
+    roomId,
+    count: participants.size,
+  });
 };
 
 const moveSocketToRoom = (
@@ -224,20 +222,29 @@ const moveSocketToRoom = (
   socket: ChatSocket,
   nextRoom: ChatRoom,
 ): void => {
-  const currentRoomId = socket.data.roomId || DEFAULT_ROOM_ID;
+  const userId = socket.data.userId;
+  if (!userId || !getGroupForUser(userId, nextRoom.id)) {
+    socket.emit("chat:error", "You are not a member of that group.");
+    return;
+  }
+
+  const currentRoomId = socket.data.roomId || "";
   const currentRoom = rooms.get(currentRoomId);
   const user = socket.data.user || "Guest";
 
   if (currentRoom?.id === nextRoom.id) {
-    syncSocketRoomState(socket, nextRoom);
+    const group = getGroupForUser(userId, nextRoom.id);
+    if (group) {
+      syncSocketRoomState(socket, nextRoom, group.isOwner);
+    }
     return;
   }
 
   leaveCall(io, socket);
   if (currentRoom) {
-    socket.leave(currentRoom.id);
+    socket.leave(chatChannel(currentRoom.id));
     socket
-      .to(currentRoom.id)
+      .to(chatChannel(currentRoom.id))
       .emit(
         "chat:message",
         createSystemMessage(
@@ -247,13 +254,16 @@ const moveSocketToRoom = (
       );
   }
 
-  socket.join(nextRoom.id);
+  socket.join(chatChannel(nextRoom.id));
   socket.data.roomId = nextRoom.id;
 
-  syncSocketRoomState(socket, nextRoom);
+  const nextGroup = getGroupForUser(userId, nextRoom.id);
+  if (nextGroup) {
+    syncSocketRoomState(socket, nextRoom, nextGroup.isOwner);
+  }
 
   socket
-    .to(nextRoom.id)
+    .to(chatChannel(nextRoom.id))
     .emit(
       "chat:message",
       createSystemMessage(
@@ -288,103 +298,284 @@ app.prepare().then(() => {
       }
     }
 
-    if (
-      isAuthRequired() &&
-      !hasValidSession(socket.handshake.headers.cookie)
-    ) {
+    const userId = getSessionUserId(socket.handshake.headers.cookie);
+    const user = userId ? getUserById(userId) : undefined;
+    if (!getAuthConfig() || !user) {
       nextSocket(new Error("Authentication required."));
       return;
     }
 
+    socket.data.userId = user.id;
+    socket.data.user = user.username;
     nextSocket();
   });
 
   io.on("connection", (socket) => {
-    const lobbyRoom = rooms.get(DEFAULT_ROOM_ID);
+    const userId = socket.data.userId;
+    const user = userId ? getUserById(userId) : undefined;
+    const availableRooms = userId ? listRooms(userId) : [];
 
-    socket.data.user = "Guest";
-    socket.data.roomId = DEFAULT_ROOM_ID;
-    socket.join(DEFAULT_ROOM_ID);
+    if (!userId || !user) {
+      socket.disconnect(true);
+      return;
+    }
 
-    socket.emit("chat:rooms", listRooms());
+    socket.data.user = user.username;
+    socket.join(userChannel(userId));
 
-    if (lobbyRoom) {
-      syncSocketRoomState(socket, lobbyRoom);
+    socket.emit("chat:identity", user.username);
+    socket.emit("chat:rooms", availableRooms);
+
+    const defaultRoom = availableRooms[0];
+    if (defaultRoom) {
+      const defaultGroup = getGroupForUser(userId, defaultRoom.id);
+      if (defaultGroup) {
+        const room = ensureRoom(defaultGroup);
+        socket.join(chatChannel(room.id));
+        socket.data.roomId = room.id;
+        syncSocketRoomState(
+          socket,
+          room,
+          defaultGroup.isOwner,
+        );
+      }
     }
 
     socket.on("chat:join", (user) => {
+      const currentUser = socket.data.user || "Guest";
       const nextUser =
-        typeof user === "string" && user.trim() ? user.trim() : "Guest";
-      socket.data.user = nextUser;
+        typeof user === "string" ? user.trim().toLowerCase().slice(0, 24) : "";
+
+      if (!/^[a-z0-9_]{3,24}$/.test(nextUser)) {
+        socket.emit(
+          "chat:error",
+          "Username must be 3–24 letters, numbers, or underscores.",
+        );
+        socket.emit("chat:identity", currentUser);
+        return;
+      }
+
+      let updateResult: ReturnType<typeof updateUserUsername>;
+      try {
+        updateResult = updateUserUsername(userId, nextUser);
+      } catch (error) {
+        console.error("Failed to update chat username.", error);
+        socket.emit("chat:error", "Unable to update your username.");
+        socket.emit("chat:identity", currentUser);
+        return;
+      }
+
+      if (!updateResult.ok) {
+        socket.emit("chat:error", "That username is already taken.");
+        socket.emit("chat:identity", currentUser);
+        return;
+      }
+
+      socket.data.user = updateResult.user.username;
+      socket.emit("chat:identity", updateResult.user.username);
 
       const callParticipant = socket.data.callRoomId
         ? calls.get(socket.data.callRoomId)?.get(socket.id)
         : undefined;
 
       if (callParticipant && socket.data.callRoomId) {
-        callParticipant.user = nextUser;
+        callParticipant.user = updateResult.user.username;
         io.to(callChannel(socket.data.callRoomId)).emit(
           "call:peer-media",
           callParticipant,
         );
       }
 
-      const room = rooms.get(socket.data.roomId || DEFAULT_ROOM_ID);
+      const roomId = socket.data.roomId;
+      const room = roomId ? rooms.get(roomId) : undefined;
 
       if (!room) {
         return;
       }
 
       socket
-        .to(room.id)
+        .to(chatChannel(room.id))
         .emit(
           "chat:message",
           createSystemMessage(
-            `${nextUser} joined ${room.name}.`,
+            `${updateResult.user.username} joined ${room.name}.`,
             `${socket.id}-joined`,
           ),
         );
     });
 
     socket.on("chat:create-room", (roomName) => {
-      const roomResult = ensureRoom(roomName);
+      const ownerId = socket.data.userId;
+      const name = typeof roomName === "string" ? roomName.trim().slice(0, 40) : "";
 
-      if (!roomResult) {
+      if (!ownerId || !name) {
         socket.emit("chat:error", "Please enter a valid group name.");
         return;
       }
 
-      if (roomResult.created) {
-        io.emit("chat:rooms", listRooms());
-      }
-
-      moveSocketToRoom(io, socket, roomResult.room);
-    });
-
-    socket.on("chat:switch-room", (roomId) => {
-      const nextRoomId = typeof roomId === "string" ? roomId.trim() : "";
-      const room = rooms.get(nextRoomId);
-
-      if (!room) {
-        socket.emit("chat:error", "That group no longer exists.");
+      let group: ChatGroup;
+      try {
+        group = createGroup(ownerId, name);
+      } catch (error) {
+        console.error("Failed to create chat group.", error);
+        socket.emit("chat:error", "Unable to create the group.");
         return;
       }
 
+      const room = ensureRoom(group);
+      io.to(userChannel(ownerId)).emit("chat:rooms", listRooms(ownerId));
       moveSocketToRoom(io, socket, room);
+    });
+
+    socket.on("chat:add-member", (payload) => {
+      const ownerId = socket.data.userId;
+      const groupId =
+        typeof payload?.roomId === "string" ? payload.roomId.trim() : "";
+      const username =
+        typeof payload?.username === "string"
+          ? payload.username.trim().toLowerCase()
+          : "";
+
+      if (!ownerId || !groupId || !/^[a-z0-9_]{3,24}$/.test(username)) {
+        socket.emit("chat:error", "Enter a valid username.");
+        return;
+      }
+
+      let result: ReturnType<typeof addGroupMember>;
+      try {
+        result = addGroupMember(ownerId, groupId, username);
+      } catch (error) {
+        console.error("Failed to add a chat group member.", error);
+        socket.emit("chat:error", "Unable to add that member.");
+        return;
+      }
+
+      if (!result.ok) {
+        const messages = {
+          "group-not-found": "That group no longer exists.",
+          "not-owner": "Only the group owner can add members.",
+          "user-not-found": "No account exists with that username.",
+          "already-member": "That user is already a group member.",
+        };
+        socket.emit("chat:error", messages[result.reason]);
+        return;
+      }
+
+      io.to(userChannel(result.member.id)).emit(
+        "chat:rooms",
+        listRooms(result.member.id),
+      );
+      socket.emit(
+        "chat:notice",
+        `Added ${result.member.username} to ${result.group.name}.`,
+      );
+    });
+
+    socket.on("chat:leave-group", (groupId) => {
+      const leavingUserId = socket.data.userId;
+      const leavingGroupId =
+        typeof groupId === "string" ? groupId.trim() : "";
+
+      if (!leavingUserId || !leavingGroupId) {
+        socket.emit("chat:error", "Unable to leave that group.");
+        return;
+      }
+
+      let result: ReturnType<typeof leaveGroup>;
+      try {
+        result = leaveGroup(leavingUserId, leavingGroupId);
+      } catch (error) {
+        console.error("Failed to leave chat group.", error);
+        socket.emit("chat:error", "Unable to leave that group.");
+        return;
+      }
+
+      if (!result.ok) {
+        const messages = {
+          "group-not-found": "That group no longer exists.",
+          "not-member": "You are not a member of that group.",
+          "owner-has-members":
+            "Group owners can leave only after everyone else has left.",
+        };
+        socket.emit("chat:error", messages[result.reason]);
+        return;
+      }
+
+      const availableRooms = listRooms(leavingUserId);
+      io.to(userChannel(leavingUserId)).emit("chat:rooms", availableRooms);
+      io.to(userChannel(leavingUserId)).emit(
+        "chat:group-left",
+        leavingGroupId,
+      );
+
+      const affectedSockets = Array.from(io.sockets.sockets.values()).filter(
+        (connectedSocket) =>
+          connectedSocket.data.userId === leavingUserId &&
+          connectedSocket.data.roomId === leavingGroupId,
+      );
+
+      if (!result.deleted && affectedSockets.length > 0) {
+        io.to(chatChannel(leavingGroupId))
+          .except(userChannel(leavingUserId))
+          .emit(
+            "chat:message",
+            createSystemMessage(
+              `${socket.data.user || "A member"} left ${result.group.name}.`,
+              `${socket.id}-left-group`,
+            ),
+          );
+      }
+
+      for (const affectedSocket of affectedSockets) {
+        leaveCall(io, affectedSocket);
+        affectedSocket.leave(chatChannel(leavingGroupId));
+        affectedSocket.data.roomId = undefined;
+        affectedSocket.emit("chat:room", null);
+        affectedSocket.emit("chat:history", []);
+      }
+
+      if (result.deleted) {
+        calls.delete(leavingGroupId);
+        rooms.delete(leavingGroupId);
+      }
+
+      socket.emit(
+        "chat:notice",
+        result.deleted
+          ? `You left and deleted ${result.group.name}.`
+          : `You left ${result.group.name}.`,
+      );
+    });
+
+    socket.on("chat:switch-room", (roomId) => {
+      const userId = socket.data.userId;
+      const nextRoomId = typeof roomId === "string" ? roomId.trim() : "";
+      const group =
+        userId && nextRoomId ? getGroupForUser(userId, nextRoomId) : undefined;
+
+      if (!group) {
+        socket.emit("chat:error", "You are not a member of that group.");
+        return;
+      }
+
+      moveSocketToRoom(io, socket, ensureRoom(group));
     });
 
     socket.on("chat:message", (payload) => {
       const text = typeof payload?.text === "string" ? payload.text.trim() : "";
-      const user =
-        typeof payload?.user === "string" && payload.user.trim()
-          ? payload.user.trim()
-          : socket.data.user || "Guest";
+      const userId = socket.data.userId;
+      const roomId = socket.data.roomId;
 
       if (!text) {
         return;
       }
 
-      const room = rooms.get(socket.data.roomId || DEFAULT_ROOM_ID);
+      if (!userId || !roomId || !getGroupForUser(userId, roomId)) {
+        socket.emit("chat:error", "You are not a member of that group.");
+        return;
+      }
+
+      const room = rooms.get(roomId);
 
       if (!room) {
         return;
@@ -392,20 +583,30 @@ app.prepare().then(() => {
 
       const message = {
         id: `${Date.now()}-${socket.id}`,
-        user,
+        user: socket.data.user || "User",
         text,
         timestamp: new Date().toISOString(),
       };
 
       addRoomMessage(room, message);
 
-      io.to(room.id).emit("chat:message", message);
+      io.to(chatChannel(room.id)).emit("chat:message", message);
     });
 
     socket.on("call:join", (media) => {
-      const room = rooms.get(socket.data.roomId || DEFAULT_ROOM_ID);
+      const userId = socket.data.userId;
+      const roomId = socket.data.roomId;
+      const room =
+        userId && roomId && getGroupForUser(userId, roomId)
+          ? rooms.get(roomId)
+          : undefined;
 
-      if (!room || socket.data.callRoomId === room.id) {
+      if (!room) {
+        socket.emit("call:error", "You are not a member of that group.");
+        return;
+      }
+
+      if (socket.data.callRoomId === room.id) {
         return;
       }
 
@@ -439,13 +640,13 @@ app.prepare().then(() => {
       socket.to(callChannel(room.id)).emit("call:peer-joined", participant);
       socket.join(callChannel(room.id));
 
-      io.to(room.id).emit("call:state", {
+      io.to(chatChannel(room.id)).emit("call:state", {
         roomId: room.id,
         count: participants.size,
       });
 
       if (isFirstParticipant) {
-        socket.to(room.id).emit("call:ring", {
+        socket.to(chatChannel(room.id)).emit("call:ring", {
           roomId: room.id,
           roomName: room.name,
           user: participant.user,
@@ -492,14 +693,15 @@ app.prepare().then(() => {
       leaveCall(io, socket);
 
       const user = socket.data.user || "Guest";
-      const room = rooms.get(socket.data.roomId || DEFAULT_ROOM_ID);
+      const roomId = socket.data.roomId;
+      const room = roomId ? rooms.get(roomId) : undefined;
 
       if (!room) {
         return;
       }
 
       socket
-        .to(room.id)
+        .to(chatChannel(room.id))
         .emit(
           "chat:message",
           createSystemMessage(

@@ -6,8 +6,8 @@
 
 :root {
   --bg: #f4efe6;
-  --panel: rgba(255, 252, 247, 0.86);
-  --panel-strong: #fff9f1;
+  --panel: rgba(231, 231, 231, 0.86);
+  --panel-strong: #ffffff;
   --text: #1f2933;
   --muted: #6b7280;
   --line: rgba(77, 48, 20, 0.14);
@@ -19,10 +19,6 @@
 
 body {
   font-family: "Trebuchet MS", "Segoe UI", sans-serif;
-  background:
-    radial-gradient(circle at top left, rgba(247, 178, 103, 0.22), transparent 32%),
-    radial-gradient(circle at right, rgba(188, 75, 81, 0.18), transparent 28%),
-    linear-gradient(180deg, #fffaf3 0%, var(--bg) 48%, #efe6da 100%);
   color: var(--text);
 }
 
@@ -33,7 +29,7 @@ body {
   color: white;
   padding: 1rem 0;
   backdrop-filter: blur(18px);
-  background: rgba(122, 40, 48, 0.82);
+  background: black;
   box-shadow: 0 10px 40px rgba(58, 26, 28, 0.2);
 }
 
@@ -51,12 +47,19 @@ body {
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+  color: white;
 }
 
 .nav-links {
   display: flex;
+  align-items: center;
   list-style: none;
-  gap: 2rem;
+  gap: 1rem;
+}
+
+.nav-links > li {
+  display: flex;
+  align-items: center;
 }
 
 .nav-links a {
@@ -71,12 +74,16 @@ body {
 }
 
 .nav-logout {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
   border: 0;
   padding: 0;
   background: none;
   color: white;
   font: inherit;
   font-weight: 700;
+  line-height: 1;
   cursor: pointer;
 }
 
@@ -92,11 +99,8 @@ body {
 }
 
 .footer {
-  color: var(--muted);
   text-align: center;
   padding: 2rem;
-  margin-top: 3rem;
-  border-top: 1px solid var(--line);
 }
 
 .card {
@@ -109,7 +113,7 @@ body {
 }
 
 .button {
-  background: linear-gradient(135deg, var(--brand) 0%, var(--brand-deep) 100%);
+  background: black;
   color: white;
   border: none;
   padding: 0.85rem 1.2rem;

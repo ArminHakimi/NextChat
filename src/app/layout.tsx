@@ -1,6 +1,7 @@
-import type { Metadata, Viewport } from "next";
-import Link from "next/link";
+import type { Metadata } from "next";
 import ServiceWorkerRegister from "@/components/ServiceWorkerRegister";
+import LogoutButton from "@/components/LogoutButton";
+import { hasValidCookie, isAuthRequired } from "@/lib/auth";
 import "./layout.css";
 
 export const metadata: Metadata = {
@@ -18,42 +19,33 @@ export const metadata: Metadata = {
   },
 };
 
-export const viewport: Viewport = {
-  themeColor: "#7a2830",
-};
-
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const isLoggedIn = await hasValidCookie();
+  const showLogout = isAuthRequired() && isLoggedIn;
+
   return (
     <html lang="en">
       <body suppressHydrationWarning>
         <ServiceWorkerRegister />
         <nav className="navbar">
           <div className="nav-container">
-            <h1 className="logo">NextChat</h1>
+            <h1 className="logo">Next Phone Call</h1>
             <ul className="nav-links">
-              <li>
-                <Link href="/">Chat</Link>
-              </li>
-              <li>
-                <form action="/api/auth/logout" method="post">
-                  <button className="nav-logout" type="submit">
-                    Log out
-                  </button>
-                </form>
-              </li>
+              <li
+                id="connection-status-slot"
+                className="connection-status-slot"
+              />
+              <li id="profile-menu-slot" className="profile-menu-slot" />
+              <li className="nav-logout">{showLogout && <LogoutButton />}</li>
             </ul>
           </div>
         </nav>
 
         <main className="main-content">{children}</main>
-
-        <footer className="footer">
-          <p>NextChat built with Next.js and Socket.IO.</p>
-        </footer>
       </body>
     </html>
   );

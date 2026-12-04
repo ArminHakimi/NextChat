@@ -4,16 +4,16 @@ NextChat is a simple Next.js chat app with live WebSocket messaging powered by S
 
 ## What It Includes
 
-- A custom Next.js server in `server.mjs` that hosts Socket.IO
-- A single-room chat UI at `/`
-- Live message broadcast for all connected clients
+- A custom Next.js server in `server.ts` that hosts Socket.IO
+- Private chat groups with owner-managed membership
+- Live message broadcast to the members of each group
 - Editable display name and lightweight room presence events
 
 ## Project Structure
 
 ```text
 NextChat/
-├── server.mjs                    # Custom Next.js + Socket.IO server
+├── server.ts                     # Custom Next.js + Socket.IO server
 ├── src/
 │   ├── app/
 │   │   ├── layout.tsx            # App shell and NextChat branding
@@ -31,19 +31,25 @@ npm install
 npm run dev
 ```
 
+Before starting, copy `.env.example` to `.env.local` and set `APP_AUTH_SECRET` to a random secret of at least 32 characters.
+
 Open `http://localhost:3000`.
 
 To verify realtime behavior, open the app in two browser tabs and send messages from one tab to the other.
 
-## Single-password access
+## Accounts and private groups
 
-Set `APP_PASSWORD` and `APP_AUTH_SECRET` in `.env.local` to protect the app with one shared password. Generate the secret with:
+Set `APP_AUTH_SECRET` in `.env.local` before starting the app. Generate a secret with:
 
 ```bash
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-Use a strong, unique password and keep both values private. The password gate protects app pages, API routes, and Socket.IO connections. Sessions use an HTTP-only cookie and expire after 30 days. In production, the app fails closed if either setting is missing or the secret is shorter than 32 characters. Without these settings, local development remains open.
+Users create individual accounts with a username and password. Passwords are stored as scrypt hashes, and sessions use an HTTP-only cookie that expires after 30 days. The account secret must be at least 32 characters.
+
+SQLite stores accounts, group ownership, and membership in `data/nextchat.sqlite` by default. A group owner can add existing users by username. Only members can list, join, message, or call in that group. Set `DATABASE_PATH` to change the database location.
+
+Message history and call state remain in memory and reset when the server restarts; only accounts and group memberships persist.
 
 ## Production Build
 
@@ -77,7 +83,8 @@ Code: `src/lib/useRoomCall.ts` (WebRTC hook), `src/components/CallPanel.tsx` (UI
 
 - `chat:history`: sends the recent room history to a newly connected client
 - `chat:join`: stores the current display name and emits a system join message
-- `chat:message`: broadcasts a new chat message to every connected client
+- `chat:message`: broadcasts a new chat message to members of the current group
+- `chat:add-member`: lets a group owner add an existing account by username
 - `call:join` / `call:leave`: join or leave the current group's call; the server replies with `call:participants` and notifies peers with `call:peer-joined` / `call:peer-left`
 - `call:signal`: relays WebRTC offers, answers, and ICE candidates between two participants of the same call
 - `call:media-state`: broadcasts mute/camera changes as `call:peer-media`

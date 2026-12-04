@@ -1,28 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthConfig, hasValidSession, isAuthRequired } from "@/lib/auth";
+import { getAuthConfig, hasValidSession } from "@/lib/auth";
 
 const PUBLIC_PATHS = new Set([
   "/login",
   "/api/auth/login",
+  "/api/auth/register",
   "/api/auth/logout",
 ]);
 
 export function proxy(request: NextRequest) {
-  if (!isAuthRequired() || PUBLIC_PATHS.has(request.nextUrl.pathname)) {
+  if (PUBLIC_PATHS.has(request.nextUrl.pathname)) {
     return NextResponse.next();
   }
 
-  if (getAuthConfig() && hasValidSession(request.headers.get("cookie"))) {
+  const authConfig = getAuthConfig();
+  if (authConfig && hasValidSession(request.headers.get("cookie"))) {
     const response = NextResponse.next();
     response.headers.set("Cache-Control", "private, no-store");
     return response;
   }
 
   if (request.nextUrl.pathname.startsWith("/api/")) {
-    const status = getAuthConfig() ? 401 : 503;
-    const message = getAuthConfig()
+    const status = authConfig ? 401 : 503;
+    const message = authConfig
       ? "Authentication required."
-      : "Set APP_PASSWORD and APP_AUTH_SECRET to enable app access.";
+      : "Set APP_AUTH_SECRET (at least 32 characters) to enable accounts.";
 
     return NextResponse.json(
       { error: message },
