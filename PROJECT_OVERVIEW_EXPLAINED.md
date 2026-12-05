@@ -237,30 +237,6 @@ What it controls:
 
 Learning point: splitting page-specific styles from layout-wide styles makes the project easier to reason about.
 
-### `src/app/api/greeting/route.ts`
-
-This is an example App Router API route.
-
-It returns a time-based greeting as JSON.
-
-Why it matters for learning:
-
-- it shows how backend endpoints work in Next.js
-- it is separate from the chat socket flow
-- it helps compare regular HTTP endpoints with realtime events
-
-### `src/app/api/users/route.ts`
-
-This is another example API route.
-
-It returns mock users after a small artificial delay.
-
-Why it matters for learning:
-
-- it demonstrates async server logic
-- it shows JSON response structure
-- it remains useful as a contrast to WebSocket-based communication
-
 ## How Data Moves Through the Chat Feature
 
 Here is the full message lifecycle:
@@ -339,10 +315,9 @@ If you want to study the project in a sensible order, read files in this sequenc
 4. `src/app/page.tsx`
 5. `src/app/layout.css`
 6. `src/app/page.css`
-7. `src/app/api/greeting/route.ts`
-8. `src/app/api/users/route.ts`
+7. `src/app/api/ice/route.ts`
 
-That order goes from application startup, to server behavior, to UI structure, to styling, to example API routes.
+That order goes from application startup, to server behavior, to UI structure, to styling, and to supporting API routes.
 
 ## Summary
 

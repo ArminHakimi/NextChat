@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -8,19 +8,14 @@ import { io, Socket } from "socket.io-client";
 import CallPanel from "@/components/CallPanel";
 import { useRoomCall } from "@/lib/useRoomCall";
 import "@/app/page.css";
-
-interface ChatMessage {
-  id: string;
-  user: string;
-  text: string;
-  timestamp: string;
-}
-
-interface ChatRoom {
-  id: string;
-  name: string;
-  isOwner: boolean;
-}
+import GroupSidebar from "@/components/chat/GroupSidebar";
+import IncomingCallRing from "@/components/chat/IncomingCallRing";
+import TranscriptHeader from "@/components/chat/TranscriptHeader";
+import MessageList from "@/components/chat/MessageList";
+import ChatComposer from "@/components/chat/ChatComposer";
+import ProfileMenu from "@/components/chat/ProfileMenu";
+import ConnectionStatus from "@/components/chat/ConnectionStatus";
+import type { ChatMessage, ChatRoom } from "@/components/chat/types";
 
 let socket: Socket | null = null;
 
@@ -168,14 +163,6 @@ export default function ChatApp({ roomId }: { roomId?: string }) {
     };
   }, [roomId, router]);
 
-  const presenceLabel = useMemo(() => {
-    if (isConnected) {
-      return "Live now";
-    }
-
-    return "Reconnecting";
-  }, [isConnected]);
-
   const handleNameSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const nextName = draftName.trim() || "Guest";
@@ -240,12 +227,12 @@ export default function ChatApp({ roomId }: { roomId?: string }) {
   };
 
   const lastMessage = messages[messages.length - 1];
-
-  const formatTime = (timestamp: string) =>
-    new Date(timestamp).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+  const lastEventTime = lastMessage
+    ? new Date(lastMessage.timestamp).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : null;
 
   return (
     <div className={`chat-shell${roomId ? " chat-shell-room" : ""}`}>
@@ -253,224 +240,46 @@ export default function ChatApp({ roomId }: { roomId?: string }) {
         className={`chat-layout${roomId ? " chat-layout-room" : " chat-layout-empty"}`}
       >
         {!roomId && (
-          <aside className="sidebar-panel">
-            <div className="card chat-card accent-card">
-              <div className="group-list-header">
-                <h2>Groups</h2>
-                <details className="chat-menu">
-                  <summary
-                    className="chat-menu-trigger"
-                    aria-label="Group menu"
-                    title="Group menu"
-                  >
-                    <svg
-                      aria-hidden="true"
-                      viewBox="0 0 24 24"
-                      fill="currentColor"
-                    >
-                      <circle cx="12" cy="5" r="1.8" />
-                      <circle cx="12" cy="12" r="1.8" />
-                      <circle cx="12" cy="19" r="1.8" />
-                    </svg>
-                  </summary>
-                  <div className="chat-menu-panel">
-                    <form className="stack-form" onSubmit={handleCreateGroup}>
-                      <label htmlFor="room-name">New group name</label>
-                      <input
-                        id="room-name"
-                        value={roomName}
-                        onChange={(event) => setRoomName(event.target.value)}
-                        maxLength={40}
-                        placeholder="Group name"
-                      />
-                      <button
-                        className="button"
-                        type="submit"
-                        disabled={!isConnected}
-                      >
-                        Create group
-                      </button>
-                    </form>
-                  </div>
-                </details>
-              </div>
-              <p>
-                Create a group and add members. Only group members can see it.
-              </p>
-              <div className="room-list">
-                {rooms.map((room) => (
-                  <Link
-                    key={room.id}
-                    className="room-button"
-                    href={`/groups/${encodeURIComponent(room.id)}`}
-                  >
-                    {room.name}
-                  </Link>
-                ))}
-              </div>
-              {serverNotice && <p className="notice-text">{serverNotice}</p>}
-            </div>
-          </aside>
+          <GroupSidebar
+            rooms={rooms}
+            roomName={roomName}
+            isConnected={isConnected}
+            serverNotice={serverNotice}
+            onRoomNameChange={setRoomName}
+            onCreateRoom={handleCreateGroup}
+          />
         )}
 
         {!roomId && call.incomingRing && call.status === "idle" && (
-          <div className="call-ring" role="alert">
-            <span>
-              <strong>{call.incomingRing.user}</strong> started a call in{" "}
-              {call.incomingRing.roomName}.
-            </span>
-            <div className="call-ring-actions">
-              <button
-                className="button"
-                type="button"
-                onClick={() => void call.join()}
-              >
-                Join
-              </button>
-              <button
-                className="call-control"
-                type="button"
-                onClick={call.dismissRing}
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
+          <IncomingCallRing
+            ring={call.incomingRing}
+            onJoin={() => void call.join()}
+            onDismiss={call.dismissRing}
+          />
         )}
 
         {roomId && activeRoom?.id === roomId && (
           <section className="card chat-card transcript-panel">
-            <div className="transcript-header">
-              <div className="transcript-title">
-                <Link className="back-to-groups" href="/">
-                  <svg
-                    className="back-to-groups-icon"
-                    aria-hidden="true"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M19 12H5" />
-                    <path d="m12 19-7-7 7-7" />
-                  </svg>
-                </Link>
-                <h2>{activeRoom.name}</h2>
-              </div>
-              <div className="transcript-actions">
-                {lastMessage && (
-                  <span className="message-meta">
-                    Last event at {formatTime(lastMessage.timestamp)}
-                  </span>
-                )}
-                {call.status === "idle" && (
-                  <button
-                    className="button call-start"
-                    type="button"
-                    onClick={() => void call.join()}
-                    disabled={!isConnected}
-                  >
-                    {call.roomCallCount > 0
-                      ? `Join call (${call.roomCallCount})`
-                      : "Start call"}
-                  </button>
-                )}
-                {activeRoom && (
-                  <button
-                    className="call-control leave"
-                    type="button"
-                    onClick={handleLeaveGroup}
-                    disabled={!isConnected}
-                  >
-                    Leave group
-                  </button>
-                )}
-                {call.status === "joining" && (
-                  <span className="message-meta">Connecting call…</span>
-                )}
-                {activeRoom.isOwner && (
-                  <details className="chat-menu">
-                    <summary
-                      className="chat-menu-trigger"
-                      aria-label="Group options"
-                      title="Group options"
-                    >
-                      <svg
-                        aria-hidden="true"
-                        viewBox="0 0 24 24"
-                        fill="currentColor"
-                      >
-                        <circle cx="12" cy="5" r="1.8" />
-                        <circle cx="12" cy="12" r="1.8" />
-                        <circle cx="12" cy="19" r="1.8" />
-                      </svg>
-                    </summary>
-                    <div className="chat-menu-panel">
-                      <form
-                        className="stack-form member-form"
-                        onSubmit={handleAddMember}
-                      >
-                        <label htmlFor="member-username">
-                          Add member by username
-                        </label>
-                        <div className="member-form-row">
-                          <input
-                            id="member-username"
-                            value={memberUsername}
-                            onChange={(event) =>
-                              setMemberUsername(event.target.value)
-                            }
-                            minLength={3}
-                            maxLength={24}
-                            pattern="[A-Za-z0-9_]+"
-                            placeholder="username"
-                            required
-                          />
-                          <button
-                            className="button"
-                            type="submit"
-                            disabled={!isConnected}
-                          >
-                            Add member
-                          </button>
-                        </div>
-                      </form>
-                      {serverNotice && (
-                        <p className="notice-text" role="status">
-                          {serverNotice}
-                        </p>
-                      )}
-                    </div>
-                  </details>
-                )}
-              </div>
-            </div>
+            <TranscriptHeader
+              room={activeRoom}
+              lastEventTime={lastEventTime}
+              isConnected={isConnected}
+              callStatus={call.status}
+              roomCallCount={call.roomCallCount}
+              memberUsername={memberUsername}
+              serverNotice={serverNotice}
+              onMemberUsernameChange={setMemberUsername}
+              onAddMember={handleAddMember}
+              onJoinCall={() => void call.join()}
+              onLeaveGroup={handleLeaveGroup}
+            />
 
             {call.incomingRing && call.status === "idle" && (
-              <div className="call-ring" role="alert">
-                <span>
-                  <strong>{call.incomingRing.user}</strong> started a call in{" "}
-                  {call.incomingRing.roomName}.
-                </span>
-                <div className="call-ring-actions">
-                  <button
-                    className="button"
-                    type="button"
-                    onClick={() => void call.join()}
-                  >
-                    Join
-                  </button>
-                  <button
-                    className="call-control"
-                    type="button"
-                    onClick={call.dismissRing}
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
+              <IncomingCallRing
+                ring={call.incomingRing}
+                onJoin={() => void call.join()}
+                onDismiss={call.dismissRing}
+              />
             )}
 
             {call.error && (
@@ -500,38 +309,17 @@ export default function ChatApp({ roomId }: { roomId?: string }) {
               />
             )}
 
-            <div className="message-list" ref={messageListRef}>
-              {messages.map((entry) => {
-                const isOwnMessage = entry.user === displayName;
-                const isSystemMessage = entry.user === "System";
-
-                return (
-                  <article
-                    key={entry.id}
-                    className={`message-row${isOwnMessage ? " own" : ""}${isSystemMessage ? " system" : ""}`}
-                  >
-                    <div className="message-bubble">
-                      <div className="message-header">
-                        <strong>{entry.user}</strong>
-                        <span>{formatTime(entry.timestamp)}</span>
-                      </div>
-                      <p>{entry.text}</p>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-            <form className="composer" onSubmit={handleMessageSubmit}>
-              <input
-                aria-label="Type a message"
-                value={message}
-                onChange={(event) => setMessage(event.target.value)}
-                placeholder="Write a message"
-              />
-              <button className="button" type="submit" disabled={!isConnected}>
-                Send
-              </button>
-            </form>
+            <MessageList
+              messages={messages}
+              displayName={displayName}
+              listRef={messageListRef}
+            />
+            <ChatComposer
+              message={message}
+              isConnected={isConnected}
+              onMessageChange={setMessage}
+              onSubmit={handleMessageSubmit}
+            />
           </section>
         )}
         {roomId && activeRoom?.id !== roomId && (
@@ -557,44 +345,18 @@ export default function ChatApp({ roomId }: { roomId?: string }) {
       </section>
       {connectionStatusHost &&
         createPortal(
-          <div
-            className={`nav-connection-status${isConnected ? " connected" : ""}`}
-            role="status"
-            aria-live="polite"
-          >
-            <span className="connection-status-indicator" aria-hidden="true" />
-            <span className="nav-connection-label">{presenceLabel}</span>
-          </div>,
+          <ConnectionStatus isConnected={isConnected} />,
           connectionStatusHost,
         )}
       {profileMenuHost &&
         createPortal(
-          <details className="profile-menu" ref={profileMenuRef}>
-            <summary className="profile-menu-trigger">
-              <span className="profile-avatar" aria-hidden="true">
-                {displayName.charAt(0).toUpperCase()}
-              </span>
-              <span>{displayName}</span>
-            </summary>
-            <div className="profile-menu-panel">
-              <h2>Profile</h2>
-              <form className="stack-form" onSubmit={handleNameSubmit}>
-                <label htmlFor="display-name">User name</label>
-                <input
-                  id="display-name"
-                  value={draftName}
-                  onChange={(event) => setDraftName(event.target.value)}
-                  minLength={3}
-                  maxLength={24}
-                  pattern="[A-Za-z0-9_]+"
-                  placeholder="Your username"
-                />
-                <button className="button" type="submit">
-                  Update name
-                </button>
-              </form>
-            </div>
-          </details>,
+          <ProfileMenu
+            displayName={displayName}
+            draftName={draftName}
+            menuRef={profileMenuRef}
+            onDraftNameChange={setDraftName}
+            onSubmit={handleNameSubmit}
+          />,
           profileMenuHost,
         )}
     </div>
